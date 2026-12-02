@@ -23,6 +23,8 @@ namespace UnityGLTF
 	public partial class GLTFEditorExporter
 	{
 		public static Action<string, string, string, Material, string> ExportShaderGraphWithOverride;
+		// Null keeps standalone legacy export; empty skips ShaderGraph export.
+		public static Func<Material, string> RegisterSharedShaderGraphMaterial;
 
 		private Transform[] _rootTransforms;
 		private GLTFRoot _root;
@@ -1043,8 +1045,9 @@ namespace UnityGLTF
 
 		private bool IsShaderGraphMaterial(UnityEngine.Material materialObj)
 		{
-			bool validMaterial = materialObj != null;
-			bool isShaderGraph = Path.GetExtension(AssetDatabase.GetAssetPath(materialObj.shader)) == ".shadergraph";
+			bool validMaterial = materialObj != null && materialObj.shader != null;
+			bool isShaderGraph = validMaterial &&
+				Path.GetExtension(AssetDatabase.GetAssetPath(materialObj.shader)) == ".shadergraph";
 			return validMaterial && isShaderGraph;
 		}
 
@@ -1117,15 +1120,27 @@ namespace UnityGLTF
 			//
 			if (IsShaderGraphMaterial(materialObj))
 			{
-				Debug.LogWarning($"GLTF Exporter: {materialObj.name} using ShaderGraph {materialObj.shader}! Writing placeholder data...");
-				Material shaderGraphPlaceholder = new Material(GetEmptyMaterial());
-				
-				//	Make a dummy material with a name that is the same as the the path it will have in the asset bundle
-				shaderGraphPlaceholder.name = GetShaderGraphPlaceholderMaterialName(materialObj);
-				Debug.LogWarning("Placeholder name: " + shaderGraphPlaceholder.name);
-				ExportUniqueMaterialShaderGraph(materialObj);
+				string sharedName = RegisterSharedShaderGraphMaterial?.Invoke(materialObj);
+				if (sharedName == string.Empty)
+					return ExportUnlitTextureMaterial(GetEmptyMaterial());
+				if (sharedName == null)
+				{
+					ExportUniqueMaterialShaderGraph(materialObj);
+				}
 
-				return ExportUnlitTextureMaterial(shaderGraphPlaceholder);
+				var shaderGraphPlaceholder = new Material(GetEmptyMaterial());
+				try
+				{
+					shaderGraphPlaceholder.name = sharedName ?? GetShaderGraphPlaceholderMaterialName(materialObj);
+					var id = ExportUnlitTextureMaterial(shaderGraphPlaceholder);
+					if (sharedName != null)
+						_root.Materials[id.Id].Name = sharedName;
+					return id;
+				}
+				finally
+				{
+					UnityEngine.Object.DestroyImmediate(shaderGraphPlaceholder);
+				}
 			}
 			
 			if (!IsMaterialValid(materialObj))
